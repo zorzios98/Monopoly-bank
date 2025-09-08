@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Monopoly Bank</title>
+
+  <!-- Firebase compat CDN -->
+  <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-database-compat.js"></script>
+
+  <style>
+    body { font-family: 'Comic Sans MS', cursive, sans-serif; background: #fceabb; margin: 0; padding: 0; }
+    header { background: linear-gradient(90deg, #ff4e50, #f9d423); color: white; padding: 1rem; text-align: center; font-size: 1.5rem; letter-spacing: 1px; }
+    main { padding: 1rem; }
+    .card { background: white; padding: 1rem; margin: 1rem 0; border-radius: 15px; box-shadow: 0 4px 12px rgba(0,0,0,0.15); transition: transform 0.3s ease; }
+    .card:hover { transform: scale(1.02); }
+    button { padding: 0.6rem 1rem; margin: 0.3rem; border: none; border-radius: 12px; cursor: pointer; font-weight: bold; transition: all 0.2s ease; }
+    button.primary { background: #27ae60; color: white; }
+    button.primary:hover { background: #2ecc71; }
+    button.danger { background: #e74c3c; color: white; }
+    button.danger:hover { background: #c0392b; }
+    input, select { padding: 0.5rem; margin: 0.3rem 0; width: 100%; box-sizing: border-box; border-radius: 8px; border: 1px solid #ccc; }
+    #turnBanner { display:none; text-align:center; font-size:1.5rem; font-weight:bold; padding:1rem; background:#2ecc71; color:white; border-radius:12px; margin:1rem 0; animation: pulse 1.5s infinite; }
+    @keyframes pulse { 0% { transform: scale(1); } 50% { transform: scale(1.05); } 100% { transform: scale(1); } }
+  </style>
+</head>
+<body>
+  <header>
+    🏦 Monopoly Bank
+  </header>
+
+  <main id="app">
+    <div id="roleSelection" class="card">
+      <h2>Scegli il ruolo</h2>
+      <button onclick="selectRole('bank')" class="primary">Banca</button>
+      <button onclick="selectRole('player')">Giocatore</button>
+    </div>
+
+    <div id="bankView" class="card" style="display:none;">
+      <h2>Banca</h2>
+      <input id="roomCodeBank" placeholder="Codice stanza" />
+      <button onclick="openBankRoom()" class="primary">Apri Banca</button>
+      <div id="bankPanel"></div>
+      <h3>Richieste in sospeso</h3>
+      <div id="requestsList"></div>
+      <div id="turnControl" style="display:none;">
+        <h3>Controllo Turni</h3>
+        <button onclick="nextTurn()" class="primary">Inizia/Fine turno</button>
+        <p id="currentTurn"></p>
+      </div>
+    </div>
+
+    <div id="playerView" class="card" style="display:none;">
+      <h2>Giocatore</h2>
+      <input id="playerName" placeholder="Nome giocatore" />
+      <input id="roomCodePlayer" placeholder="Codice stanza" />
+      <button onclick="joinAsPlayer()" class="primary">Entra</button>
+      <div id="turnBanner">🎲 TOCCA A TE!</div>
+      <div id="playerPanel"></div>
+      <div id="playerActions" style="display:none;" class="card">
+        <h3>Fai un'operazione</h3>
+        <select id="actionType">
+          <option value="affitto">Paga affitto a giocatore</option>
+          <option value="banca">Paga banca</option>
+          <option value="prelievo">Richiedi soldi alla banca</option>
+        </select>
+        <input id="amount" type="number" placeholder="Importo" />
+        <select id="targetPlayer"></select>
+        <button onclick="sendRequest()" class="primary">Invia richiesta</button>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const firebaseConfig = {
+      apiKey: "AIzaSyBX29cUyBpgYTZtMFSvRnO6gGrNrA3gyb4",
+      authDomain: "monopoly-bank-b2c26.firebaseapp.com",
+      databaseURL: "https://monopoly-bank-b2c26-default-rtdb.europe-west1.firebasedatabase.app",
+      projectId: "monopoly-bank-b2c26",
+      storageBucket: "monopoly-bank-b2c26.firebasestorage.app",
+      messagingSenderId: "14810579645",
+      appId: "1:14810579645:web:5b9c15cca3605f75636dd4",
+      measurementId: "G-EEYMPZ5TLN"
+    };
+
+    const app = firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    let currentRole = null;
+    let currentRoom = null;
+    let currentPlayer = null;
+    let playersOrder = [];
+    let turnIndex = -1;
+
+    function selectRole(role) {
+      currentRole = role;
+      document.getElementById("roleSelection").style.display = "none";
+      if (role === "bank") document.getElementById("bankView").style.display = "block";
+      else document.getElementById("playerView").style.display = "block";
+    }
+
+    function openBankRoom() {
+      currentRoom = document.getElementById("roomCodeBank").value;
+      if (!currentRoom) return alert("⚠️ Inserisci un codice stanza");
+      document.getElementById("bankPanel").innerHTML = `<h3>Stanza: ${currentRoom}</h3><div id='playersList'></div>`;
+      listenPlayers();
+      listenRequests();
+      listenTurn();
+      document.getElementById("turnControl").style.display = "block";
+    }
+
+    function joinAsPlayer() {
+      currentRoom = document.getElementById("roomCodePlayer").value;
+      currentPlayer = document.getElementById("playerName").value;
+      if (!currentRoom || !currentPlayer) return alert("⚠️ Inserisci nome e stanza");
+      db.ref(`rooms/${currentRoom}/players/${currentPlayer}`).set(1500);
+      db.ref(`rooms/${currentRoom}/order`).once("value").then(snap => {
+        let order = snap.val() || [];
+        if (!order.includes(currentPlayer)) {
+          order.push(currentPlayer);
+          db.ref(`rooms/${currentRoom}/order`).set(order);
+        }
+      });
+      document.getElementById("playerActions").style.display = "block";
+
+      // aggiorna lista destinatari
+      db.ref(`rooms/${currentRoom}/players`).on("value", snap => {
+        const players = snap.val() || {};
+        const select = document.getElementById("targetPlayer");
+        select.innerHTML = "";
+        for (let p in players) {
+          if (p !== currentPlayer) {
+            let option = document.createElement("option");
+            option.value = p;
+            option.textContent = p;
+            select.appendChild(option);
+          }
+        }
+      });
+
+      // aggiorna saldo
+      db.ref(`rooms/${currentRoom}/players/${currentPlayer}`).on("value", snap => {
+        const balance = snap.val();
+        document.getElementById("playerPanel").innerHTML =
+          `<h3>${currentPlayer}</h3><p>Saldo: ${balance}</p>`;
+      });
+
+      // mostra turno
+      db.ref(`rooms/${currentRoom}/turn`).on("value", snap => {
+        const turnPlayer = snap.val();
+        if (turnPlayer === currentPlayer) {
+          document.getElementById("turnBanner").style.display = "block";
+          document.getElementById("actionType").disabled = true; // può solo ricevere
+          document.getElementById("amount").disabled = true;
+          document.getElementById("targetPlayer").disabled = true;
+        } else {
+          document.getElementById("turnBanner").style.display = "none";
+          document.getElementById("actionType").disabled = false;
+          document.getElementById("amount").disabled = false;
+          document.getElementById("targetPlayer").disabled = false;
+        }
+      });
+    }
+
+    function listenPlayers() {
+      db.ref(`rooms/${currentRoom}/players`).on("value", snapshot => {
+        const players = snapshot.val() || {};
+        let html = "<ul>";
+        for (let p in players) {
+          html += `<li>${p}: ${players[p]}</li>`;
+        }
+        html += "</ul>";
+        document.getElementById("playersList").innerHTML = html;
+      });
+
+      db.ref(`rooms/${currentRoom}/order`).on("value", snap => {
+        playersOrder = snap.val() || [];
+      });
+    }
+
+    function sendRequest() {
+      const type = document.getElementById("actionType").value;
+      const amount = parseInt(document.getElementById("amount").value);
+      const target = document.getElementById("targetPlayer").value;
+      if (!amount || amount <= 0) return alert("⚠️ Inserisci un importo valido");
+      const requestId = db.ref(`rooms/${currentRoom}/requests`).push().key;
+      db.ref(`rooms/${currentRoom}/requests/${requestId}`).set({
+        type: type,
+        from: currentPlayer,
+        to: target || null,
+        amount: amount,
+        status: 'pending'
+      });
+      alert("✅ Richiesta inviata alla banca");
+    }
+
+    function listenRequests() {
+      db.ref(`rooms/${currentRoom}/requests`).on("value", snapshot => {
+        const requests = snapshot.val() || {};
+        let html = "";
+        for (let id in requests) {
+          const r = requests[id];
+          if (r.status === 'pending') {
+            html += `<div><b>${r.from}</b> chiede ${r.amount} ${r.type}${r.to ? ' a ' + r.to : ''} ` +
+                    `<button onclick="processRequest('${id}', true)">✅ Approva</button>` +
+                    `<button onclick="processRequest('${id}', false)">❌ Rifiuta</button></div>`;
+          }
+        }
+        document.getElementById("requestsList").innerHTML = html;
+      });
+    }
+
+    function processRequest(id, approve) {
+      const reqRef = db.ref(`rooms/${currentRoom}/requests/${id}`);
+      reqRef.once('value').then(snapshot => {
+        const r = snapshot.val();
+        if (!r || r.status !== 'pending') return;
+
+        if (approve) {
+          if (r.type === 'affitto') {
+            db.ref(`rooms/${currentRoom}/players/${r.from}`).once('value').then(snap => {
+              const fromBal = (snap.val() || 0) - r.amount;
+              db.ref(`rooms/${currentRoom}/players/${r.from}`).set(fromBal);
+            });
+            db.ref(`rooms/${currentRoom}/players/${r.to}`).once('value').then(snap2 => {
+              const toBal = (snap2.val() || 0) + r.amount;
+              db.ref(`rooms/${currentRoom}/players/${r.to}`).set(toBal);
+            });
+          } else if (r.type === 'banca') {
+            db.ref(`rooms/${currentRoom}/players/${r.from}`).once('value').then(snap => {
+              const fromBal = (snap.val() || 0) - r.amount;
+              db.ref(`rooms/${currentRoom}/players/${r.from}`).set(fromBal);
+            });
+          } else if (r.type === 'prelievo') {
+            db.ref(`rooms/${currentRoom}/players/${r.from}`).once('value').then(snap => {
+              const fromBal = (snap.val() || 0) + r.amount;
+              db.ref(`rooms/${currentRoom}/players/${r.from}`).set(fromBal);
+            });
+          }
+        }
+
+        reqRef.update({ status: approve ? 'approved' : 'rejected' });
+      });
+    }
+
+    function nextTurn() {
+      if (playersOrder.length === 0) return;
+      turnIndex = (turnIndex + 1) % playersOrder.length;
+      const current = playersOrder[turnIndex];
+      db.ref(`rooms/${currentRoom}/turn`).set(current);
+    }
+
+    function listenTurn() {
+      db.ref(`rooms/${currentRoom}/turn`).on("value", snap => {
+        const turnPlayer = snap.val();
+        document.getElementById("currentTurn").innerText = turnPlayer ? `Turno di: ${turnPlayer}` : "Nessun turno attivo";
+      });
+    }
+  </script>
+</body>
+</html>
